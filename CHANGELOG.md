@@ -5,6 +5,26 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: `Catalog.Read(ctx, name, path, opts...)` reads a skill as the
+  skill tool does, outside any tool call, for a product that reads a
+  skill on the person's behalf. It returns the contents the tool would
+  put in its result and the `Read` the tool would set as `Details`:
+  the same lookup among the listed skills, the same errors, the same
+  size limit and the same `ErrSkillChanged`. The tool's handler now
+  calls it, and the tool's behaviour is unchanged. It makes no facts
+  claim and no policy decides it; `WithFileClaim` is accepted and
+  ignored. (#43)
+- Added: `Read.By` says who made a read, and `ByUser` is its value for
+  a read made on the person's behalf, which has no tool call. Empty is
+  the model's call through the tool and is omitted from the JSON, so
+  existing records are unchanged. Neither the tool nor `Catalog.Read`
+  sets it; the caller that records the read does. (#43)
+- Added: `LayerSource`, `"agentskill"`, the source a layer of
+  instructions names when its text came from a skill, with the skill's
+  location as the layer's ID. (#43)
+
 ## v0.0.12 - 2026-10-09
 
 - Added: `WithFileClaim(fn)` has the skill tool make agenttool's facts

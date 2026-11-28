@@ -49,6 +49,10 @@ bound to both covers what the model reads and what it is granted. The
 tool reads the skill file at each call, so an edited body is served
 as it now is. Edited frontmatter takes effect only when the product
 discovers again; until then the read says the catalogue is stale.
+`Catalog.Read` is the same read outside a tool call, for a product
+that reads a skill on the person's behalf: it returns what the tool
+would serve and the same `Read`, which the product records with `By`
+set to `ByUser`.
 
 The tool reads any file in a skill's tree, and a skill's tree is
 wherever its source points: a project's skills directory that links
