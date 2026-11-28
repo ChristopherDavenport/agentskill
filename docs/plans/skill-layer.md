@@ -297,9 +297,11 @@ one tool serves text and images:
   invalid path, claims the call alone. The file list is not claimed:
   it names files and serves none.
 
-Because every activation and every read is a function call, the
-transcript and the session record which skills a run used and which
-files it opened, without a new entry or item type.
+Because every activation and every read the model makes is a function
+call, the transcript and the session record which skills a run used
+and which files it opened, without a new entry or item type. A read
+the product makes for the person has no call, and is recorded as *A
+read for the person* says below.
 
 The tool is the default, not the only way. A product that prefers to
 inject a body through `Transform` reads `Skill.Instructions()`, or
@@ -307,6 +309,50 @@ inject a body through `Transform` reads `Skill.Instructions()`, or
 product with a general read tool can let the model read a local
 skill's files directly; the location in the prompt is an absolute path
 for that reason.
+
+### A read for the person
+
+```go
+// Read reads a skill as the tool does, outside any tool call.
+func (c *Catalog) Read(ctx context.Context, name, path string, opts ...ToolOption) (openresponses.Contents, Read, error)
+
+// ByUser is the Read.By of a read made on the person's behalf.
+const ByUser = "user"
+
+// LayerSource is the source a layer of instructions names when its
+// text came from a skill.
+const LayerSource = "agentskill"
+```
+
+A person can name a skill themselves, as a product's `/<skill>` line
+does, and the product then reads the skill for them and puts its
+instructions in front of the model. No model called the tool, so there
+is no function call to carry the read. `Catalog.Read` is the tool's
+handler, exported: the same lookup among the listed skills, the same
+errors, the same bytes, the same size cap, the same `ErrSkillChanged`
+and the same `Read`. The tool calls it, so the two cannot drift.
+
+`Catalog.Read` makes no facts claim and no policy decides it.
+`WithFileClaim` describes a tool call to a policy before the call
+happens; here the caller is the product acting for the person, which
+decides what the person may read before it calls. The option is
+accepted and ignored.
+
+The session must still say which skill was read, and by whom. The rule
+is for any writer of the session format:
+
+- A read made on the person's behalf is recorded as a user message
+  whose instructions part names the `agentskill` layer with the
+  skill's location as its ID, followed on the path by an `agentskill`
+  read record with no `call_id` and `by: "user"`, whose `sha256` is
+  the digest of the instructions the message carries.
+- A reader that grants from read records treats it as it treats the
+  model's read.
+
+`Read.By` is empty for the model's call through the tool, as in every
+record written before the field existed, so those records are
+unchanged. Neither the tool nor `Catalog.Read` sets it: the caller that
+records a read it made for the person sets `ByUser`.
 
 ### `allowed-tools`
 

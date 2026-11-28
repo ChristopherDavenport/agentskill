@@ -25,7 +25,7 @@ const ToolName = "skill"
 // DefaultMaxBytes is the size above which the tool refuses a file.
 const DefaultMaxBytes = 1 << 20
 
-// ToolOption configures [Catalog.Tool].
+// ToolOption configures [Catalog.Tool] and [Catalog.Read].
 type ToolOption func(*toolOptions)
 
 type toolOptions struct {
@@ -36,6 +36,7 @@ type toolOptions struct {
 // WithMaxBytes sets the largest file the tool returns; a larger one is
 // refused with its size. There is no partial read, because a half file
 // is a worse instruction than none. The default is [DefaultMaxBytes].
+// [Catalog.Read] holds a file to the same limit.
 func WithMaxBytes(n int64) ToolOption {
 	return func(o *toolOptions) { o.maxBytes = n }
 }
@@ -63,6 +64,9 @@ func WithMaxBytes(n int64) ToolOption {
 // a policy reads as a call it cannot decide.
 //
 // Without this option, or with a nil fn, the tool makes no claim.
+//
+// The claim belongs to the tool call. [Catalog.Read] is no tool call,
+// makes no claim, and ignores this option.
 func WithFileClaim(fn func(ctx context.Context, s *Skill, file string) ([]agenttool.FactCall, error)) ToolOption {
 	return func(o *toolOptions) { o.fileClaim = fn }
 }
@@ -71,11 +75,25 @@ func WithFileClaim(fn func(ctx context.Context, s *Skill, file string) ([]agentt
 // a skill read, the value [Read.RecordNS] returns.
 const RecordNS = "agentskill:read"
 
-// Read is what the skill tool did, set as the Result.Details of every
-// successful call. It implements agenttool.Recordable, so a recorder
-// that knows nothing about skills writes it beside the call as a
-// namespaced JSON entry, and the session can then say which SKILL.md
-// was served rather than only which name the model wrote.
+// LayerSource is the source a layer of instructions names when its text
+// came from a skill. A message a product composes from a skill's
+// instructions, for a read made on the person's behalf, names this
+// source with the skill's Location as the layer's ID, so a reader of
+// the session can tell which skill the text is.
+const LayerSource = "agentskill"
+
+// ByUser is the [Read.By] of a read made on the person's behalf: the
+// person named the skill and the product read it with [Catalog.Read].
+// Such a read has no tool call.
+const ByUser = "user"
+
+// Read is what a read of a skill served. The skill tool sets it as the
+// Result.Details of every successful call, and [Catalog.Read] returns
+// it for a read made outside a tool call. It implements
+// agenttool.Recordable, so a recorder that knows nothing about skills
+// writes it beside the call as a namespaced JSON entry, and the session
+// can then say which SKILL.md was served rather than only which name
+// the model wrote.
 //
 // A name is not an identity: it is what a PATH-style search across
 // several sources resolved to at discovery time. Location says which
@@ -109,6 +127,13 @@ type Read struct {
 	// the one on disk, under the frontmatter as loaded: the listing and
 	// any grant stay the old ones until the product discovers again.
 	FrontmatterChanged bool `json:"frontmatter_changed,omitempty"`
+	// By says who made the read. Empty is the model's call through the
+	// skill tool, as in every record written before the field existed.
+	// [ByUser] is a read made on the person's behalf, which has no tool
+	// call. Neither the tool nor [Catalog.Read] sets it: the tool's
+	// reads are the model's, and the caller that records a read it made
+	// for the person sets ByUser before it writes the record.
+	By string `json:"by,omitempty"`
 }
 
 // RecordNS returns [RecordNS], the namespace a recorder writes the
@@ -154,6 +179,9 @@ type toolArgs struct {
 //
 // Built with [WithFileClaim], the tool claims the file each call would
 // serve, so a product's policy can decide the read before it happens.
+//
+// The tool's handler is [Catalog.Read] with the call's arguments, so a
+// product that reads a skill for the person serves what the tool would.
 func (c *Catalog) Tool(opts ...ToolOption) agenttool.Tool {
 	o := toolOptions{maxBytes: DefaultMaxBytes}
 	for _, opt := range opts {
@@ -168,40 +196,78 @@ func (c *Catalog) Tool(opts ...ToolOption) agenttool.Tool {
 	return agenttool.New(ToolName,
 		"Read a skill's instructions, or one of its files. Call with the skill's name for its instructions and the list of its files; call with a name and a path for a file.",
 		func(ctx context.Context, a toolArgs) (agenttool.Result, error) {
-			s, p, err := c.target(a)
+			parts, read, err := c.Read(ctx, a.Name, a.Path, opts...)
 			if err != nil {
 				return agenttool.Result{}, err
 			}
-			var (
-				parts  openresponses.Contents
-				served []byte
-			)
-			changed := false
-			if p == "" {
-				var text string
-				text, changed, err = s.instructions()
-				served = []byte(text)
-				parts = openresponses.Contents{&openresponses.InputText{Text: text}}
-			} else {
-				parts, served, err = file(s, p, o.maxBytes)
-			}
-			if err != nil {
-				return agenttool.Result{}, err
-			}
-			sum := sha256.Sum256(served)
 			res := agenttool.Parts(parts...)
-			res.Details = Read{
-				Name:     s.ListedName(),
-				Location: s.Location,
-				Path:     p,
-				Bytes:    len(served),
-				SHA256:   hex.EncodeToString(sum[:]),
-
-				FrontmatterSHA256:  s.FrontmatterSHA256(),
-				FrontmatterChanged: changed,
-			}
+			res.Details = read
 			return res, nil
 		}, topts...)
+}
+
+// Read reads a skill as the skill tool does, outside any tool call: the
+// read a product makes on the person's behalf, when the person names a
+// skill and the product puts its instructions in front of the model.
+// With an empty path it returns the skill's instructions, the body
+// followed by the list of its files, and with a path that file. A path
+// naming the skill file, "SKILL.md" in any case, is the instructions.
+//
+// It is the tool's handler, so everything [Catalog.Tool] says of a call
+// holds here: the skills served are those [Catalog.Listed] offers, an
+// unknown skill and an unknown path are the same errors, the bytes and
+// the [Read] are the same, a file over the limit [WithMaxBytes] sets is
+// refused, and a skill file that is gone, renamed or unparseable is
+// refused with [ErrSkillChanged]. An error returns no contents and the
+// zero Read.
+//
+// Read makes no facts claim and no policy decides it. The claim of
+// [WithFileClaim] belongs to a tool call, which a policy decides before
+// it happens; here the caller is the product acting for the person, and
+// what the person may read is the product's to decide before it calls.
+// WithFileClaim is accepted and ignored.
+//
+// The Read returned leaves By empty. A caller that records a read made
+// for the person sets it to [ByUser].
+//
+// ctx is not used today: a skill is read through fs.FS, which takes no
+// context.
+func (c *Catalog) Read(ctx context.Context, name, path string, opts ...ToolOption) (openresponses.Contents, Read, error) {
+	o := toolOptions{maxBytes: DefaultMaxBytes}
+	for _, opt := range opts {
+		opt(&o)
+	}
+	s, p, err := c.target(toolArgs{Name: name, Path: path})
+	if err != nil {
+		return nil, Read{}, err
+	}
+	var (
+		parts  openresponses.Contents
+		served []byte
+	)
+	changed := false
+	if p == "" {
+		var text string
+		text, changed, err = s.instructions()
+		served = []byte(text)
+		parts = openresponses.Contents{&openresponses.InputText{Text: text}}
+	} else {
+		parts, served, err = file(s, p, o.maxBytes)
+	}
+	if err != nil {
+		return nil, Read{}, err
+	}
+	sum := sha256.Sum256(served)
+	return parts, Read{
+		Name:     s.ListedName(),
+		Location: s.Location,
+		Path:     p,
+		Bytes:    len(served),
+		SHA256:   hex.EncodeToString(sum[:]),
+
+		FrontmatterSHA256:  s.FrontmatterSHA256(),
+		FrontmatterChanged: changed,
+	}, nil
 }
 
 // target resolves a call of the skill tool to the skill it names and
