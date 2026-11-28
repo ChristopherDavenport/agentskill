@@ -5,7 +5,7 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
-## Unreleased
+## v0.0.13 - 2026-11-27
 
 - Added: `Catalog.Read(ctx, name, path, opts...)` reads a skill as the
   skill tool does, outside any tool call, for a product that reads a
