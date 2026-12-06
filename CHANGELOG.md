@@ -7,8 +7,8 @@ versions may break the API.
 
 ## Unreleased
 
-- Dependencies: requires agenttool v0.0.31, up from v0.0.20,
-  openresponses v0.0.22, up from v0.0.14, and agentturn v0.0.44, up from
+- Dependencies: requires agenttool v0.0.32, up from v0.0.20,
+  openresponses v0.0.22, up from v0.0.14, and agentturn v0.0.45, up from
   v0.0.16 (its integration test's dependency).
 
 ## v0.0.13 - 2026-11-27
