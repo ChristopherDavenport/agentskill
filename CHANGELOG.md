@@ -7,9 +7,12 @@ versions may break the API.
 
 ## Unreleased
 
-- Dependencies: agenttool v0.0.51, up from v0.0.32, openresponses v0.0.27,
-  up from v0.0.22, and agentturn v0.0.67, up from v0.0.45 (its integration
-  test's dependency).
+- **Breaking.** The module requires Go 1.26 (was 1.25), as openresponses
+  does from v0.0.28. A module that requires this one has to declare Go 1.26
+  too.
+- Dependencies: agenttool v0.0.52, up from v0.0.32; agentturn v0.0.68, up
+  from v0.0.45; openresponses v0.0.28, up from v0.0.22. agentturn is a
+  dependency of its integration test alone.
 
 ## v0.0.14 - 2026-12-05
 
