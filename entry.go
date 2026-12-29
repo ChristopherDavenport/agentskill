@@ -117,7 +117,8 @@ func (s *Skill) Entry(root string) (Entry, error) {
 }
 
 // FromEntry returns the skill e lists, whose files read fetches by their URI
-// from the server that listed it. server is the host's own name for that
+// from the server that listed it. That URI is the server's text, of any scheme:
+// read asks that server for it and never opens it by its scheme. server is the host's own name for that
 // server, never the server's; the skill's Location is it and the URI, which
 // together say which skill this is. It may not hold whitespace.
 //

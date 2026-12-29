@@ -128,8 +128,23 @@ var fresh = sdk.Cacheable{CacheScope: "private"}
 type library struct {
 	sources []agentskill.Source
 	leftOut func(error)
-	// told is what leftOut was last told of each place.
+	// told is what leftOut was last told of each place that is still left out.
 	told sync.Map
+}
+
+// sourcesAt stands for the sources as a place that can be left out.
+const sourcesAt = "a directory of skills"
+
+// now are the skills there are now, for an answer. A client is not told where on
+// this machine a source is that cannot be read; leftOut is.
+func (l *library) now() ([]skill, error) {
+	skills, err := l.skills()
+	if err != nil {
+		l.leave(sourcesAt, err)
+		return nil, errors.New("the skills cannot be read now")
+	}
+	l.told.Delete(sourcesAt)
+	return skills, nil
 }
 
 // leave says that the skill at location is left out.
@@ -199,7 +214,7 @@ func (l *library) list(_ context.Context, _ *sdk.ServerSession, p *ListParams) (
 	if p != nil && p.Cursor != "" {
 		return nil, invalid("the skills are listed whole: there is no cursor %q", p.Cursor)
 	}
-	skills, err := l.skills()
+	skills, err := l.now()
 	if err != nil {
 		return nil, err
 	}
@@ -210,6 +225,7 @@ func (l *library) list(_ context.Context, _ *sdk.ServerSession, p *ListParams) (
 			l.leave(s.Location, err)
 			continue
 		}
+		l.told.Delete(s.Location)
 		out.Skills = append(out.Skills, e)
 	}
 	return out, nil
@@ -219,7 +235,7 @@ func (l *library) get(_ context.Context, _ *sdk.ServerSession, p *GetParams) (*G
 	if p == nil || p.URI == "" {
 		return nil, invalid("%s takes the uri of a skill's SKILL.md", GetMethod)
 	}
-	skills, err := l.skills()
+	skills, err := l.now()
 	if err != nil {
 		return nil, err
 	}
@@ -240,7 +256,7 @@ func (l *library) get(_ context.Context, _ *sdk.ServerSession, p *GetParams) (*G
 // skill's directory is in another's.
 func (l *library) read(_ context.Context, req *sdk.ReadResourceRequest) (*sdk.ReadResourceResult, error) {
 	uri := req.Params.URI
-	skills, err := l.skills()
+	skills, err := l.now()
 	if err != nil {
 		return nil, err
 	}
@@ -260,7 +276,7 @@ func (l *library) read(_ context.Context, req *sdk.ReadResourceRequest) (*sdk.Re
 		}
 		data, err := fs.ReadFile(s.FS, name)
 		if err != nil {
-			return nil, err
+			return nil, sdk.ResourceNotFoundError(uri) // gone since it was listed
 		}
 		c := &sdk.ResourceContents{URI: uri, MIMEType: mediaType(name, data)}
 		if utf8.Valid(data) {

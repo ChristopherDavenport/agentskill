@@ -333,6 +333,35 @@ func TestAPipeDoesNotHoldTheServer(t *testing.T) {
 	}
 }
 
+// A client is not told where a directory is that can no longer be read, the
+// program is, and a fault that comes back is told again.
+func TestASourceThatGoesAwayIsNotNamedToTheClient(t *testing.T) {
+	dir := write(t, map[string]string{"git/SKILL.md": md("git", "")})
+	var told []string
+	cs := dial(t, server.Options{Sources: []agentskill.Source{source(t, dir, "")}, LeftOut: func(err error) { told = append(told, err.Error()) }})
+	for n := 1; n <= 2; n++ {
+		if err := os.Rename(dir, dir+"-away"); err != nil {
+			t.Fatal(err)
+		}
+		_, err := get(t, cs, "skill://git/SKILL.md")
+		_, rerr := reader(cs)(t.Context(), "skill://git/SKILL.md")
+		for _, err := range []error{err, rerr} {
+			if err == nil || !strings.Contains(err.Error(), "cannot be read now") || strings.Contains(err.Error(), dir) {
+				t.Errorf("the client was told %v", err)
+			}
+		}
+		if len(told) != n || !strings.Contains(told[n-1], dir) {
+			t.Errorf("the program was told %q, want the directory, %d times", told, n)
+		}
+		if err := os.Rename(dir+"-away", dir); err != nil {
+			t.Fatal(err)
+		}
+		if got := uris(list(t, cs)); len(got) != 1 {
+			t.Errorf("listed %q once it is back", got)
+		}
+	}
+}
+
 func TestASourceThatIsNotThereIsAnError(t *testing.T) {
 	dir := write(t, nil)
 	src := source(t, dir, "")

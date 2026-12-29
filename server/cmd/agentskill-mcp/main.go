@@ -18,6 +18,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 
 	"github.com/ChristopherDavenport/agentskill"
@@ -51,9 +52,18 @@ func run(ctx context.Context, args []string, t sdk.Transport, stderr io.Writer) 
 	if len(o.Sources) == 0 && o.Manage == "" || flags.NArg() > 0 {
 		return errors.New("agentskill-mcp takes one or more of -dir <directory> and -manage <directory>, and no other argument")
 	}
-	s, err := server.New("agentskill", "", o)
+	s, err := server.New("agentskill", version(), o)
 	if err != nil {
 		return err
 	}
 	return s.Run(ctx, t)
+}
+
+// version is the module version the command was built at, "(devel)" for a build
+// from a working tree.
+func version() string {
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
+		return info.Main.Version
+	}
+	return "(devel)"
 }
