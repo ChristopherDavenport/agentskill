@@ -1,8 +1,10 @@
 package agentskill
 
 import (
+	"cmp"
 	"fmt"
 	"io/fs"
+	"path"
 	"strings"
 	"unicode"
 )
@@ -42,10 +44,12 @@ type Catalog struct {
 // shadows a skill that could be offered.
 //
 // A skill that fails to load is not fatal: the error goes into Problems
-// under its location and discovery continues. A source whose FS cannot
+// under its location and discovery continues. The skills of a source with
+// [Source.Skills] are taken from there, nothing read. A source whose FS cannot
 // be read at its root is an error, because a missing local directory
 // should be skipped by the caller on [Dir]'s error, not silently here.
-// So is a qualifier holding whitespace or a control character, and so
+// So is a qualifier holding whitespace or a control character, and a source
+// of Skills without one, and so
 // are two sources with one Location, a trailing slash aside, whose skills of one directory
 // name would share a location in the prompt and a key in Problems.
 func Discover(sources ...Source) (*Catalog, error) {
@@ -70,6 +74,46 @@ func Discover(sources ...Source) (*Catalog, error) {
 		locations[loc] = i
 		if strings.IndexFunc(src.Qualifier, badQualifierRune) >= 0 {
 			return nil, fmt.Errorf("agentskill: source %q has qualifier %q; a qualifier may not hold whitespace or control characters", src.Location, src.Qualifier)
+		}
+		add := func(s *Skill, qualifier string) {
+			if problems := s.Validate(); len(problems) > 0 {
+				c.Problems[s.Location] = problems
+			}
+			if !listable(s) {
+				c.Skills = append(c.Skills, s)
+				return
+			}
+			if prior, ok := seen[s.Name]; ok && prior.source < i {
+				qualifier = cmp.Or(qualifier, src.Qualifier)
+			}
+			s.Qualifier = qualifier
+			key := s.ListedName()
+			if winner, ok := seen[key]; ok {
+				s.Qualifier = ""
+				s.ShadowedBy = winner.skill.Location
+				c.Shadowed = append(c.Shadowed, s)
+				return
+			}
+			seen[key] = claim{source: i, skill: s}
+			c.Skills = append(c.Skills, s)
+		}
+		if src.Skills != nil {
+			if src.Qualifier == "" {
+				return nil, fmt.Errorf("agentskill: source %q has Skills and no Qualifier, without which two of one name could not be told apart", src.Location)
+			}
+			named := map[string]int{}
+			for _, s := range src.Skills {
+				named[s.Name]++
+			}
+			for _, s := range src.Skills {
+				own, qualifier := *s, ""
+				own.ShadowedBy = ""
+				if named[s.Name] > 1 {
+					qualifier = joinLocation(src.Qualifier, s.within)
+				}
+				add(&own, strings.TrimSuffix(qualifier, "/"))
+			}
+			continue
 		}
 		if src.FS == nil {
 			return nil, fmt.Errorf("agentskill: source %q has no FS", src.Location)
@@ -96,33 +140,32 @@ func Discover(sources ...Source) (*Catalog, error) {
 				c.Problems[joinLocation(location, file)] = []Problem{{Severity: Error, Message: err.Error()}}
 				continue
 			}
-			s, err := Load(sub, location)
+			s, err := Load(skillDirFS{sub, src.FS, e.Name()}, location)
 			if err != nil {
 				c.Problems[joinLocation(location, file)] = []Problem{{Severity: Error, Message: err.Error()}}
 				continue
 			}
-			if problems := s.Validate(); len(problems) > 0 {
-				c.Problems[s.Location] = problems
-			}
-			if !listable(s) {
-				c.Skills = append(c.Skills, s)
-				continue
-			}
-			if prior, ok := seen[s.Name]; ok && prior.source < i && src.Qualifier != "" {
-				s.Qualifier = src.Qualifier
-			}
-			key := s.ListedName()
-			if winner, ok := seen[key]; ok {
-				s.Qualifier = ""
-				s.ShadowedBy = winner.skill.Location
-				c.Shadowed = append(c.Shadowed, s)
-				continue
-			}
-			seen[key] = claim{source: i, skill: s}
-			c.Skills = append(c.Skills, s)
+			add(s, "")
 		}
 	}
 	return c, nil
+}
+
+// skillDirFS is one directory of a source: what [fs.Sub] gives, with the source's
+// Stat. Without one [fs.Stat] opens the file, and to open a pipe is to wait.
+type skillDirFS struct {
+	fs.FS
+	of  fs.FS
+	dir string
+}
+
+func (s skillDirFS) ReadDir(name string) ([]fs.DirEntry, error) { return fs.ReadDir(s.FS, name) }
+func (s skillDirFS) ReadFile(name string) ([]byte, error)       { return fs.ReadFile(s.FS, name) }
+func (s skillDirFS) Stat(name string) (fs.FileInfo, error) {
+	if !fs.ValidPath(name) {
+		return nil, &fs.PathError{Op: "stat", Path: name, Err: fs.ErrInvalid}
+	}
+	return fs.Stat(s.of, path.Join(s.dir, name))
 }
 
 // badQualifierRune reports a rune a qualifier may not hold: one that

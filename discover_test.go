@@ -457,3 +457,32 @@ func TestDiscoverQualifierEdges(t *testing.T) {
 		})
 	}
 }
+
+// A path is opened where it led when it was checked, or not at all.
+func TestALinkSwappedInLeadsNowhere(t *testing.T) {
+	dir, outside := t.TempDir(), t.TempDir()
+	for _, d := range []string{dir, outside} {
+		if err := os.Mkdir(filepath.Join(d, "x"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "x", "key"), []byte("k"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	src, err := Dir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = inRoot(src.FS.(dirFS), "readfile", "x/key", func(root *os.Root, p string) ([]byte, error) {
+		if err := os.RemoveAll(filepath.Join(dir, "x")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(outside, "x"), filepath.Join(dir, "x")); err != nil {
+			t.Skip(err)
+		}
+		return root.ReadFile(p)
+	})
+	if err == nil {
+		t.Error("read through a link swapped in after the check")
+	}
+}

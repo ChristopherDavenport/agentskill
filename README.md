@@ -96,6 +96,60 @@ itself alone. `agenttool.Wrap` forwards the claim.
   as the bare `Bash`, which grants every call of the tool.
 - `Encode` writes a skill back; `Parse(Encode(s))` yields `s`.
 
+## Skills over MCP
+
+A server of the MCP extension `io.modelcontextprotocol/skills` (beta) lists
+its skills with their frontmatter and with the size and digest of every
+file. A host makes a `Skill` of each entry and gives them to `Discover` as
+one more source:
+
+```go
+var skills []*agentskill.Skill
+for _, e := range entries { // from skills/list
+	s, err := agentskill.FromEntry("docs", e, func(ctx context.Context, uri string) ([]byte, error) {
+		return readResource(ctx, uri) // resources/read, on the same server
+	})
+	if err != nil {
+		log.Print(err)
+		continue
+	}
+	skills = append(skills, s)
+}
+catalog, err := agentskill.Discover(local, agentskill.Source{Location: "docs", Qualifier: "docs", Skills: skills})
+```
+
+`"docs"` is the host's name for the server, never the server's own.
+Nothing is fetched until the model reads a skill, only the files the entry
+lists can be, and what comes is held to the digest listed. That says the
+server is consistent, not that it can be trusted. Its skills are text from
+a server: each has the server's name in `Server`, its `Rules()` are none
+whatever its `allowed-tools` asks for (`ParseRules` reads them for a host that
+wants them), and its source belongs after the person's own, since the first to
+claim a name has it.
+A skill whose files a server makes as they are read, `"dynamic"`, cannot be
+checked and is refused.
+
+`agentskill/server` is a server of the extension over directories, a module
+of its own. `server.New` returns one for any transport of the MCP Go SDK, and
+the command serves over stdio:
+
+```sh
+cd server && go build ./cmd/agentskill-mcp   # not go install pkg@version: the module has a replace
+agentskill-mcp -dir ~/.claude/skills -dir /srv/skills -manage ~/.learned
+```
+
+`-dir` is a directory of skills. `-manage` is one more, apart from those, in
+which a model writes skills with the tool `skill_manage`. Any client of the
+server may write there: the server asks nobody, and whether a model's call may
+run is the host's to decide. The directories are read at each request, so
+a skill is served as it is now. One that cannot be served, being over the
+extension's limits say, is not listed: `skills/get` of it says why, and so does
+a line on standard error (`Options.LeftOut`). The
+server passes the
+extension's own conformance scenarios; it does not offer
+`resources/directory/read`, since every skill it lists is listed with all
+its files.
+
 ## Conformance
 
 The claim is bounded. Over the frontmatter both readers parse, and on
@@ -136,7 +190,7 @@ against `skills-ref` over the fixtures.
 ## Development
 
 ```sh
-make check    # gofmt, tidy, vet, deps, staticcheck, govulncheck, race tests
+make check    # gofmt, tidy, vet, deps, replaces, staticcheck, govulncheck, race tests, both modules
 make interop  # needs uvx and the network
 ```
 

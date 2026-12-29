@@ -32,6 +32,15 @@ type Source struct {
 	// SKILL.md. os.DirFS, embed.FS, a zip, or an adapter over a remote
 	// store.
 	FS fs.FS
+	// Skills are the source's skills in place of FS, for one that lists
+	// them itself: those a server of the MCP skills extension gives, made
+	// by [FromEntry]. Not nil, it may be empty. Its Qualifier is the host's
+	// name for the server, and is required: two skills of one name in it
+	// are two skills, so neither is listed under the name alone but both
+	// under the Qualifier and the directory they are in,
+	// "docs/acme/billing:refunds". The first source to claim a name has it,
+	// so a server's comes after the person's own.
+	Skills []*Skill
 	// Location names the source for the model, such as an absolute
 	// directory, a URL or "mcp://docs". A skill's location is this
 	// joined with the skill's directory name and SKILL.md. Two sources
@@ -60,6 +69,10 @@ type Skill struct {
 	// Location is what the prompt shows: the source location joined
 	// with the directory name and SKILL.md.
 	Location string
+	// Server is the host's name for the server that has the skill, for one
+	// [FromEntry] built, and is empty for any other. The text of such a
+	// skill, its description included, is a server's.
+	Server string
 	// DirName is the directory's base name, which Name must match. It
 	// is empty when the skill was not loaded from a directory, and the
 	// match is then not checked.
@@ -91,7 +104,8 @@ type Skill struct {
 
 	// Qualifier is the source's [Source.Qualifier] when [Discover]
 	// listed the skill under a qualified name because an earlier source
-	// held its own, and empty otherwise. [Skill.ListedName] joins it
+	// held its own, or begins with it when the skill's own source has two
+	// of the name ([Source.Skills]), and is empty otherwise. [Skill.ListedName] joins it
 	// with Name. It is the product's, not the author's, so validation
 	// never reads it.
 	Qualifier string
@@ -118,6 +132,9 @@ type Skill struct {
 	// did not build.
 	file  string
 	front []byte
+	// within is the directory that holds the skill's own, for a skill
+	// [FromEntry] built: "acme/billing" for skill://acme/billing/refunds.
+	within string
 }
 
 // Severity says whether a [Problem] fails validation.

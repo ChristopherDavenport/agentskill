@@ -43,8 +43,21 @@ func (r ToolRule) Matches(toolName string) bool { return r.Tool == toolName }
 // empty specifier would otherwise be indistinguishable from the bare
 // token "Bash", which grants every call of the tool, so the narrowest
 // thing a skill can write would arrive as the widest grant there is.
+//
+// A skill of a server ([Skill.Server]) yields no rules, whatever it asks for: a
+// server grants nothing on this machine. A host that will have a server's
+// skills grant what they name parses AllowedTools with [ParseRules].
 func (s *Skill) Rules() ([]ToolRule, error) {
-	tokens, err := splitRules(s.AllowedTools)
+	if s.Server != "" {
+		return nil, nil
+	}
+	return ParseRules(s.AllowedTools)
+}
+
+// ParseRules parses the value of an allowed-tools field, as [Skill.Rules]
+// does.
+func ParseRules(allowedTools string) ([]ToolRule, error) {
+	tokens, err := splitRules(allowedTools)
 	if err != nil {
 		return nil, err
 	}
