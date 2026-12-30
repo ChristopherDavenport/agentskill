@@ -3,7 +3,7 @@ module github.com/ChristopherDavenport/agentskill/server
 go 1.26.0
 
 require (
-	github.com/ChristopherDavenport/agentskill v0.0.15
+	github.com/ChristopherDavenport/agentskill v0.0.16
 	github.com/ChristopherDavenport/agenttool v0.0.52
 	github.com/ChristopherDavenport/agenttool/mcpserver v0.0.52
 	github.com/modelcontextprotocol/go-sdk v1.8.0
