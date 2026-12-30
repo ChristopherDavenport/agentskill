@@ -64,7 +64,7 @@ func (s *Skill) Validate() []Problem {
 		}
 	}
 	if s.AllowedTools != "" {
-		if _, err := s.Rules(); err != nil {
+		if _, err := ParseRules(s.AllowedTools); err != nil {
 			problems = append(problems, Problem{Severity: Error, Field: keyAllowedTools, Message: err.Error()})
 		}
 	}

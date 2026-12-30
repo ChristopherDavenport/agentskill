@@ -5,6 +5,36 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+- Added: skills over MCP, the extension `io.modelcontextprotocol/skills`
+  (beta). `Entry` is a skill as a server lists it, `(*Skill).Entry` makes
+  one of a skill that is here, and `FromEntry` a `Skill` of one that is on
+  a server, whose files a function of the host's fetches. A file is held
+  to its size and digest each time it is read, and `SKILL.md` to the
+  frontmatter listed; one that differs, or is not listed, is
+  `ErrSkillChanged`. An entry that does not list its files (`"dynamic"`) is
+  refused. `Skill.Server` is the host's name for the server, and
+  `(*Skill).Rules` of such a skill are none; `ParseRules` reads the
+  `allowed-tools` for a host that wants them.
+- Added: `Source.Skills`, a source's skills in place of `FS`, which needs a
+  `Qualifier`. Two skills of one name in it are both listed, each under the
+  `Qualifier` and the directory it is in.
+- Added: the module `agentskill/server`, an MCP server of skill
+  directories, with an optional tool `skill_manage` with which a model
+  writes skills of its own in a directory set apart for it, and the command
+  `agentskill-mcp`, which serves them over stdio.
+- Changed: the context given to `Catalog.Read`, and that of a tool call,
+  bounds what a skill of `FromEntry` fetches. It had no use before.
+- Changed: a skill file over 16 MiB (`MaxEntryBytes`) does not load, and
+  nothing of it is read to find that out.
+- Fixed: a named pipe in a skill's directory held up whatever read it, for
+  good when it was the `SKILL.md`. Only regular files are a skill's.
+- Security: a file of a `Dir` source is opened under an `os.Root`, so a link
+  swapped in after its path was checked leads nowhere outside.
+- Changed: a release tags `vX.Y.Z` and `server/vX.Y.Z`, one commit and one
+  version.
+
 ## v0.0.15 - 2026-12-28
 
 - **Breaking.** The module requires Go 1.26 (was 1.25), as openresponses

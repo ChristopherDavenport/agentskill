@@ -3,7 +3,9 @@ package agentskill
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -79,14 +81,14 @@ func readSkillFile(fsys fs.FS) (string, []byte, error) {
 		if !ok {
 			return "", nil, ErrNoSkillFile
 		}
-		src, err := fs.ReadFile(fsys, name)
+		src, err := readFile(fsys, name, MaxEntryBytes)
 		if err != nil {
 			return "", nil, fmt.Errorf("agentskill: read %s: %w", name, err)
 		}
 		return name, src, nil
 	}
 	for _, name := range skillFiles {
-		src, err := fs.ReadFile(fsys, name)
+		src, err := readFile(fsys, name, MaxEntryBytes)
 		if err == nil {
 			return name, src, nil
 		}
@@ -95,6 +97,31 @@ func readSkillFile(fsys fs.FS) (string, []byte, error) {
 		}
 	}
 	return "", nil, ErrNoSkillFile
+}
+
+// readFile reads a file of at most max bytes. What it is, and its size, are
+// asked first: to open a pipe is to wait for whoever writes to it.
+func readFile(fsys fs.FS, name string, max int64) ([]byte, error) {
+	info, err := fs.Stat(fsys, name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, &fs.PathError{Op: "read", Path: name, Err: errors.New("is not a regular file")}
+	}
+	if info.Size() > max {
+		return nil, errTooLarge
+	}
+	f, err := fsys.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err == nil && int64(len(data)) > max {
+		err = errTooLarge
+	}
+	return data, err
 }
 
 // listedSkillFile returns the name of the skill file among a
@@ -148,11 +175,21 @@ func baseName(location string) string {
 // itself, as fs paths relative to the skill's root, sorted. A skill
 // with no FS has no files.
 //
-// A symlink is listed only when it stats as a file, so the list holds
-// only what [Skill.Open] can serve. A link the source refuses, as
+// Only regular files are listed, a symlink when it stats as one, so the list
+// holds only what [Skill.Open] can serve. A pipe, a link the source refuses, as
 // [Dir] refuses one leading outside, a dangling link and a link to a
 // directory, which the walk does not enter, are left out.
 func (s *Skill) Files() ([]string, error) {
+	files, err := s.list(math.MaxInt)
+	if err != nil {
+		return nil, fmt.Errorf("agentskill: list files of %s: %w", s.Location, err)
+	}
+	return files, nil
+}
+
+// list is [Skill.Files], given up on once there are more than most. Its error does
+// not say where the skill is, which a caller of a server is not to know.
+func (s *Skill) list(most int) ([]string, error) {
 	if s.FS == nil {
 		return nil, nil
 	}
@@ -167,19 +204,25 @@ func (s *Skill) Files() ([]string, error) {
 		if isSkillFile(p) {
 			return nil
 		}
-		if d.Type()&fs.ModeSymlink != 0 {
-			if info, err := fs.Stat(s.FS, p); err != nil || info.IsDir() {
+		mode := d.Type()
+		if mode&fs.ModeSymlink != 0 {
+			info, err := fs.Stat(s.FS, p)
+			if err != nil {
 				return nil
 			}
+			mode = info.Mode()
+		}
+		if !mode.IsRegular() {
+			return nil
+		}
+		if len(files) == most {
+			return errTooMany
 		}
 		files = append(files, p)
 		return nil
 	})
-	if err != nil {
-		return nil, fmt.Errorf("agentskill: list files of %s: %w", s.Location, err)
-	}
 	sort.Strings(files)
-	return files, nil
+	return files, err
 }
 
 // isSkillFile reports whether p is the skill file at the root.
@@ -231,72 +274,73 @@ func Dir(dir string) (Source, error) {
 	if !info.IsDir() {
 		return Source{}, fmt.Errorf("agentskill: %s: not a directory", dir)
 	}
-	return Source{FS: &dirFS{root: root, fs: os.DirFS(root)}, Location: root}, nil
+	return Source{FS: dirFS(root), Location: root}, nil
 }
 
 // ErrOutside is the error of a [Dir] file whose path resolves, through
 // a symlink, to a place outside the directory.
 var ErrOutside = errors.New("path resolves outside the directory")
 
-// dirFS is os.DirFS with the symlink guard. Every method that takes a
-// path resolves it first.
-type dirFS struct {
-	root string
-	fs   fs.FS
+// dirFS is the files of the directory it names. A path is resolved, and the
+// place it leads to opened under an [os.Root], so that a link swapped in
+// between leads nowhere else.
+type dirFS string
+
+func (d dirFS) Open(name string) (fs.File, error) {
+	return inRoot(d, "open", name, func(root *os.Root, p string) (fs.File, error) { return root.Open(p) })
 }
 
-func (d *dirFS) Open(name string) (fs.File, error) {
-	if err := d.check("open", name); err != nil {
-		return nil, err
-	}
-	return d.fs.Open(name)
+func (d dirFS) ReadFile(name string) ([]byte, error) {
+	return inRoot(d, "readfile", name, (*os.Root).ReadFile)
 }
 
-func (d *dirFS) ReadFile(name string) ([]byte, error) {
-	if err := d.check("readfile", name); err != nil {
-		return nil, err
-	}
-	return fs.ReadFile(d.fs, name)
+func (d dirFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	return inRoot(d, "readdir", name, func(root *os.Root, p string) ([]fs.DirEntry, error) {
+		return fs.ReadDir(root.FS(), filepath.ToSlash(p))
+	})
 }
 
-func (d *dirFS) ReadDir(name string) ([]fs.DirEntry, error) {
-	if err := d.check("readdir", name); err != nil {
-		return nil, err
-	}
-	return fs.ReadDir(d.fs, name)
+func (d dirFS) Stat(name string) (fs.FileInfo, error) {
+	return inRoot(d, "stat", name, (*os.Root).Stat)
 }
 
-func (d *dirFS) Stat(name string) (fs.FileInfo, error) {
-	if err := d.check("stat", name); err != nil {
-		return nil, err
-	}
-	return fs.Stat(d.fs, name)
-}
-
-// check refuses an invalid path or one that resolves outside root. A
-// path that does not exist passes, so the underlying call returns the
-// usual not-exist error.
-func (d *dirFS) check(op, name string) error {
-	if !fs.ValidPath(name) {
-		return &fs.PathError{Op: op, Path: name, Err: fs.ErrInvalid}
-	}
-	full := filepath.Join(d.root, filepath.FromSlash(name))
-	resolved, err := filepath.EvalSymlinks(full)
+func inRoot[T any](d dirFS, op, name string, do func(*os.Root, string) (T, error)) (none T, err error) {
+	p, err := d.resolve(op, name)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
-		return &fs.PathError{Op: op, Path: name, Err: err}
+		return none, err
 	}
-	if resolved != d.root && !strings.HasPrefix(resolved, d.root+string(filepath.Separator)) {
-		return &fs.PathError{Op: op, Path: name, Err: ErrOutside}
+	root, err := os.OpenRoot(string(d))
+	if err != nil {
+		return none, err
 	}
-	return nil
+	defer root.Close()
+	return do(root, p)
+}
+
+// resolve is where in the directory name leads, or an error for an invalid path
+// and one that leads outside. A path that does not exist is itself, so that the
+// call made with it returns the usual not-exist error.
+func (d dirFS) resolve(op, name string) (string, error) {
+	if !fs.ValidPath(name) {
+		return "", &fs.PathError{Op: op, Path: name, Err: fs.ErrInvalid}
+	}
+	name = filepath.FromSlash(name)
+	real, err := filepath.EvalSymlinks(filepath.Join(string(d), name))
+	if errors.Is(err, fs.ErrNotExist) {
+		return name, nil
+	}
+	if err != nil {
+		return "", &fs.PathError{Op: op, Path: name, Err: err}
+	}
+	p, err := filepath.Rel(string(d), real)
+	if err != nil || !filepath.IsLocal(p) {
+		return "", &fs.PathError{Op: op, Path: name, Err: ErrOutside}
+	}
+	return p, nil
 }
 
 var (
-	_ fs.FS         = (*dirFS)(nil)
-	_ fs.ReadFileFS = (*dirFS)(nil)
-	_ fs.ReadDirFS  = (*dirFS)(nil)
-	_ fs.StatFS     = (*dirFS)(nil)
+	_ fs.ReadFileFS = dirFS("")
+	_ fs.ReadDirFS  = dirFS("")
+	_ fs.StatFS     = dirFS("")
 )

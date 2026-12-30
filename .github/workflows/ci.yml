@@ -15,21 +15,45 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 1.26 is the floor declared in go.mod; stable is the current release.
+        # 1.26 is the floor every module declares; stable is the current
+        # release.
         go: ["1.26.x", "stable"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ matrix.go }}
+          # Nested modules have their own go.sum; cache all of them.
+          cache-dependency-path: |
+            go.sum
+            **/go.sum
       - name: Build
         run: make build
-      - name: Module depends on openresponses, agenttool, yaml and the standard library only
+      - name: Root module depends on openresponses, agenttool, yaml and the standard library only
         run: make deps
-      - name: Vet
+      - name: Every first-party require is replaced with the tree
+        run: make replaces
+      - name: Vet (library and nested modules)
         run: make vet
-      - name: Test
+      - name: Test (library and nested modules)
         run: make test
+
+  # The root module is tested on its floor, 1.26, without the nested
+  # modules.
+  root:
+    name: Test root module (Go 1.26.x)
+    runs-on: ubuntu-latest
+    env:
+      # Build with 1.26 itself, not a newer toolchain a go.mod asks for.
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: go.sum
+      - name: Build, vet and test the root module alone
+        run: make build vet test SUBMODULES=
 
   lint:
     name: Lint
@@ -45,9 +69,12 @@ jobs:
           # The runner's cached 1.26 can lag a security release, which
           # govulncheck then reports.
           check-latest: true
+          cache-dependency-path: |
+            go.sum
+            **/go.sum
       - name: Check formatting
         run: make fmt
-      - name: Check go.mod and go.sum are tidy
+      - name: Check go.mod and go.sum are tidy in every module
         run: make tidy-check
       - name: staticcheck
         run: make lint
@@ -59,7 +86,7 @@ jobs:
   checks:
     name: Checks
     if: always()
-    needs: [test, lint]
+    needs: [test, root, lint]
     runs-on: ubuntu-latest
     steps:
       - name: Verify every job succeeded

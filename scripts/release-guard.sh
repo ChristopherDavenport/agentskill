@@ -4,19 +4,16 @@
 # forever, so a mistake can only be retracted, never withdrawn.
 #
 #   scripts/release-guard.sh v0.0.7
+#   scripts/release-guard.sh server/v0.0.7
 #
-# Exits non-zero, with the reason, if the tree is dirty, the tag already
-# exists, or the version does not sort above the current release.
+# Exits non-zero, with the reason, if the tag would publish a version
+# that sorts below one already released, or a module whose go.mod does
+# not name the very commit it is tagged from.
 #
-# Run it before the tag is written; make release does. Nothing is public
-# until the push, so a refusal costs a git reset --hard HEAD~1 and a git
-# tag -d at worst.
-#
-# This repository is a single module, so every tag is a root tag. The
-# sibling repositories with nested modules carry a longer version of this
-# script that also holds a <dir>/vX.Y.Z tag to its module's go.mod and to
-# the root tag of the same version. If a nested module is ever added
-# here, that is the part to bring over.
+# A nested tag is only checkable once the root tag of the same version
+# exists locally, so run this in the order `make release` does: guard the
+# root, tag it, then guard and tag each nested module. Nothing is public
+# until the push.
 
 set -euo pipefail
 
@@ -76,28 +73,78 @@ printf '%s\n' "$REMOTE_TAGS" | grep -qxF -- "$TAG" \
   && die "tag $TAG already exists on origin"
 ok "tag is new"
 
-# --- Version moves forward --------------------------------------------
-# A version that sorts below one already published is the one mistake
-# this cannot be undone from: the proxy serves both forever, and nobody
-# can supersede the older content.
-LATEST="$(matching '^v' | newest)"
-[ -n "$LATEST" ] || die "no tag found; cannot establish the version floor"
+# --- Root version already released ------------------------------------
+# Nested tags are <dir>/vX.Y.Z, so 'v*' matches root tags only.
+ROOT_LATEST="$(matching '^v' | newest)"
+[ -n "$ROOT_LATEST" ] || die "no root tag found; cannot establish the version floor"
 
 case "$TAG" in
   v*)
-    [ "$(printf '%s\n%s\n' "$LATEST" "$TAG" | newest)" = "$TAG" ] \
-      || die "$TAG does not sort above the current release $LATEST"
-    ok "$TAG is newer than $LATEST"
+    # Root tag: must move forward.
+    [ "$(printf '%s\n%s\n' "$ROOT_LATEST" "$TAG" | newest)" = "$TAG" ] \
+      || die "$TAG does not sort above the current root release $ROOT_LATEST"
+    ok "$TAG is newer than $ROOT_LATEST"
     ;;
 
   */v*)
-    die "$TAG names a nested module, and this repository has a single module.
-            Release it as vX.Y.Z, or bring over the nested-module checks
-            from a sibling repository's release-guard.sh first."
+    DIR="${TAG%/v*}"                 # server
+    VERSION="v${TAG##*/v}"           # v0.0.7
+    [ -f "$DIR/go.mod" ] || die "no module at $DIR (expected $DIR/go.mod)"
+
+    # Every published module shares one version line. A nested module
+    # numbered below the newest root drags consumers' root module
+    # backwards: they select the highest nested version available, and
+    # its go.mod then pins the root, through minimal version selection.
+    [ "$(printf '%s\n%s\n' "$ROOT_LATEST" "$VERSION" | newest)" = "$VERSION" ] \
+      || die "$VERSION sorts below the current root release $ROOT_LATEST;
+            a nested version under the root silently downgrades consumers.
+            Tag $ROOT_LATEST or later."
+    ok "$VERSION is at or above the root release $ROOT_LATEST"
+
+    # And it has to move that module forward too, or the proxy keeps
+    # serving the older content under a version nobody can supersede.
+    DIR_LATEST="$(matching "^$DIR/v" | sed "s|^$DIR/||" | newest)"
+    if [ -n "$DIR_LATEST" ]; then
+      [ "$(printf '%s\n%s\n' "$DIR_LATEST" "$VERSION" | newest)" = "$VERSION" ] \
+        || die "$VERSION does not sort above $DIR's current release $DIR_LATEST"
+      ok "$VERSION is newer than $DIR/$DIR_LATEST"
+    fi
+
+    # The whole invariant, in two checks.
+    #
+    # First: every first-party version this module requires is the
+    # version being tagged. A consumer who takes only this module gets
+    # exactly those versions, so this is what makes the shared version
+    # line mean something rather than being decoration.
+    scripts/versions.sh check "$VERSION" "$DIR" \
+      || die "$DIR does not require its first-party siblings at $VERSION"
+    ok "requires every first-party sibling at $VERSION"
+
+    # Second: the root tag of that version names this very commit. The
+    # require above claims this module was built against root $VERSION;
+    # this is what makes the claim true rather than merely asserted. It
+    # is why there is no build against a published root here — there is
+    # no older root in the picture to drift from.
+    ROOT_TAG_COMMIT="$(git rev-list -n1 "$VERSION" 2>/dev/null || true)"
+    [ -n "$ROOT_TAG_COMMIT" ] \
+      || die "$VERSION is not tagged; the root and its nested modules are tagged from one commit,
+            so tag the root in the same run (make release does this)"
+    [ "$ROOT_TAG_COMMIT" = "$(git rev-parse HEAD)" ] \
+      || die "root $VERSION points at $ROOT_TAG_COMMIT, not HEAD;
+            $DIR would claim to be built against a root it was not built against"
+    ok "root $VERSION is this commit"
+
+    # Cheap proof the replace resolves and the module is buildable as
+    # published. The heavy vet and test already ran under make check,
+    # against this same code.
+    echo "  ..  building $DIR outside the workspace"
+    (cd "$DIR" && GOWORK=off go build ./...) \
+      || die "$DIR does not build outside the workspace"
+    ok "builds outside the workspace"
     ;;
 
   *)
-    die "unrecognised tag shape: $TAG (expected vX.Y.Z)"
+    die "unrecognised tag shape: $TAG (expected vX.Y.Z or <dir>/vX.Y.Z)"
     ;;
 esac
 

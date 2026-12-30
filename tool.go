@@ -230,8 +230,8 @@ func (c *Catalog) Tool(opts ...ToolOption) agenttool.Tool {
 // The Read returned leaves By empty. A caller that records a read made
 // for the person sets it to [ByUser].
 //
-// ctx is not used today: a skill is read through fs.FS, which takes no
-// context.
+// ctx bounds what a skill of [FromEntry] fetches. Any other is read through
+// its fs.FS, which takes no context.
 func (c *Catalog) Read(ctx context.Context, name, path string, opts ...ToolOption) (openresponses.Contents, Read, error) {
 	o := toolOptions{maxBytes: DefaultMaxBytes}
 	for _, opt := range opts {
@@ -246,6 +246,7 @@ func (c *Catalog) Read(ctx context.Context, name, path string, opts ...ToolOptio
 		served []byte
 	)
 	changed := false
+	s = s.during(ctx)
 	if p == "" {
 		var text string
 		text, changed, err = s.instructions()
@@ -363,7 +364,8 @@ func (s *Skill) Instructions() (string, error) {
 // FrontmatterSHA256 returns the hex SHA-256 of the skill file's
 // frontmatter as [Load] read it, the bytes between the fences: what
 // the skill's fields, its allowed-tools among them, were parsed from.
-// It is "" for a skill Load did not build. It does not change when the
+// It is "" for a skill Load did not build, and for one of [FromEntry] the
+// digest of the entry's frontmatter as JSON. It does not change when the
 // file on disk does; a product that approves a skill's grant binds the
 // approval to it, and a rewrite of allowed-tools reaches a host only
 // through a new discovery, under a new digest.
@@ -428,7 +430,9 @@ func (s *Skill) currentBody() (string, bool, error) {
 	if err != nil {
 		return "", false, fmt.Errorf("skill %q: %w: %s: %w; the host must discover the skills again", s.ListedName(), ErrSkillChanged, s.Location, err)
 	}
-	return body, !bytes.Equal(front, s.front), nil
+	// An entry's frontmatter is held to when the file is read.
+	_, listed := s.FS.(*entryFS)
+	return body, !listed && !bytes.Equal(front, s.front), nil
 }
 
 // file returns one resource file as text or an image, with the file's
@@ -443,7 +447,7 @@ func file(s *Skill, name string, maxBytes int64) (openresponses.Contents, []byte
 		}
 		return nil, nil, fmt.Errorf("stat %q: %w", name, err)
 	}
-	if info.IsDir() {
+	if !info.Mode().IsRegular() {
 		return nil, nil, noSuchFile(s, name)
 	}
 	if info.Size() > maxBytes {
@@ -472,8 +476,19 @@ func noSuchFile(s *Skill, name string) error {
 	if err != nil {
 		return err
 	}
-	return fmt.Errorf("skill %q has no file %q; files: %s", s.ListedName(), name, listOrNone(files))
+	err = fmt.Errorf("skill %q has no file %q; files: %s", s.ListedName(), name, listOrNone(files))
+	if s.Server != "" {
+		return unlisted{err}
+	}
+	return err
 }
+
+// unlisted is a read of a file a server's skill was not listed with. Its server
+// may have it by now, so it is [ErrSkillChanged], but a model that mistook the
+// name is told that.
+type unlisted struct{ error }
+
+func (unlisted) Is(target error) bool { return target == ErrSkillChanged }
 
 func listOrNone(items []string) string {
 	if len(items) == 0 {
